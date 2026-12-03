@@ -99,8 +99,20 @@ export default class ImgurPlugin extends Plugin {
     }
 
     for (const file of files) {
-      this.uploadFileAndEmbedImgurImage(file).catch(() => {
-        void this.pasteImagesLocally(markdownView, editor, note, [file], selection)
+      const pasteId = generatePseudoRandomId()
+      void this.uploadFileAndEmbedImgurImage(file, undefined, {
+        editor,
+        pasteId,
+        keepPlaceholderOnFailure: true,
+      }).catch(() => {
+        void this.pasteImagesLocally(
+          markdownView,
+          editor,
+          note,
+          [file],
+          selection,
+          ImgurPlugin.progressTextFor(pasteId),
+        )
       })
     }
   }
@@ -112,6 +124,7 @@ export default class ImgurPlugin extends Plugin {
     note: TFile | null,
     files: File[],
     selection: { from: EditorPosition; to: EditorPosition },
+    failedUploadPlaceholder?: string,
   ): Promise<void> {
     if (!note) {
       new Notice('Imgur: open an editable Markdown note to paste an image locally.')
@@ -137,6 +150,13 @@ export default class ImgurPlugin extends Plugin {
       try {
         if (markdownView.file?.path !== note.path) {
           new Notice('Imgur: the target note changed; local paste was cancelled.')
+          return
+        }
+
+        // A failed remote upload already replaced the selection with its placeholder.
+        // Never apply the original selection again, as it may now cover unrelated text.
+        if (failedUploadPlaceholder && !editor.getValue().includes(failedUploadPlaceholder)) {
+          new Notice('Imgur: upload placeholder was removed; local paste was cancelled.')
           return
         }
 
@@ -167,10 +187,25 @@ export default class ImgurPlugin extends Plugin {
           return
         }
         const link = this.app.fileManager.generateMarkdownLink(saved, note.path)
-        const embed = `${link.startsWith('!') ? '' : '!'}${link}\n`
-        editor.replaceRange(embed, insertionFrom, insertionTo)
-        insertionFrom = editor.offsetToPos(editor.posToOffset(insertionFrom) + embed.length)
-        insertionTo = insertionFrom
+        const embed = `${link.startsWith('!') ? '' : '!'}${link}`
+        if (failedUploadPlaceholder) {
+          const offset = editor.getValue().indexOf(failedUploadPlaceholder)
+          if (offset === -1) {
+            new Notice('Imgur: upload placeholder disappeared before the link was inserted.')
+            return
+          }
+          // The placeholder already has a trailing newline.
+          editor.replaceRange(
+            embed,
+            editor.offsetToPos(offset),
+            editor.offsetToPos(offset + failedUploadPlaceholder.length),
+          )
+        } else {
+          const replacement = `${embed}\n`
+          editor.replaceRange(replacement, insertionFrom, insertionTo)
+          insertionFrom = editor.offsetToPos(editor.posToOffset(insertionFrom) + replacement.length)
+          insertionTo = insertionFrom
+        }
       } catch (error) {
         console.error('[Imgur local paste] Failed to save image:', error)
         new Notice('Imgur: failed to save image locally. Check the developer console.')
@@ -434,33 +469,48 @@ export default class ImgurPlugin extends Plugin {
     new Notice('⚠️ Please configure Client ID for Imgur plugin or disable it', fiveSecondsMillis)
   }
 
-  private async uploadFileAndEmbedImgurImage(file: File, atPos?: EditorPosition) {
-    const pasteId = generatePseudoRandomId()
-    this.insertTemporaryText(pasteId, atPos)
+  private async uploadFileAndEmbedImgurImage(
+    file: File,
+    atPos?: EditorPosition,
+    options?: {
+      editor?: Editor
+      pasteId?: string
+      keepPlaceholderOnFailure?: boolean
+    },
+  ) {
+    const pasteId = options?.pasteId ?? generatePseudoRandomId()
+    const editor = options?.editor ?? this.activeEditor
+    this.insertTemporaryText(pasteId, atPos, editor)
 
     let imgUrl: string
     try {
       imgUrl = await this.imgUploader.upload(file, this._settings.albumToUpload)
     } catch (e) {
-      if (e instanceof ApiError) {
+      if (options?.keepPlaceholderOnFailure) {
+        console.error('Imgur upload failed; trying local fallback:', e)
+      } else if (e instanceof ApiError) {
         this.handleFailedUpload(
           pasteId,
           `Upload failed, remote server returned an error: ${e.message}`,
+          editor,
         )
       } else {
         console.error('Failed imgur request: ', e)
-        this.handleFailedUpload(pasteId, '⚠️Imgur upload failed, check dev console')
+        this.handleFailedUpload(pasteId, '⚠️Imgur upload failed, check dev console', editor)
       }
       throw e
     }
-    this.embedMarkDownImage(pasteId, imgUrl)
+    this.embedMarkDownImage(pasteId, imgUrl, editor)
     return imgUrl
   }
 
-  private insertTemporaryText(pasteId: string, atPos?: EditorPosition) {
+  private insertTemporaryText(
+    pasteId: string,
+    atPos?: EditorPosition,
+    editor: Editor = this.activeEditor,
+  ) {
     const progressText = ImgurPlugin.progressTextFor(pasteId)
     const replacement = `${progressText}\n`
-    const editor = this.activeEditor
     if (atPos) {
       editor.replaceRange(replacement, atPos, atPos)
     } else {
@@ -472,16 +522,24 @@ export default class ImgurPlugin extends Plugin {
     return `![Uploading file...${id}]()`
   }
 
-  private embedMarkDownImage(pasteId: string, imageUrl: string) {
+  private embedMarkDownImage(
+    pasteId: string,
+    imageUrl: string,
+    editor: Editor = this.activeEditor,
+  ) {
     const progressText = ImgurPlugin.progressTextFor(pasteId)
     const markDownImage = `![](${imageUrl})`
 
-    replaceFirstOccurrence(this.activeEditor, progressText, markDownImage)
+    replaceFirstOccurrence(editor, progressText, markDownImage)
   }
 
-  private handleFailedUpload(pasteId: string, message: string) {
+  private handleFailedUpload(
+    pasteId: string,
+    message: string,
+    editor: Editor = this.activeEditor,
+  ) {
     const progressText = ImgurPlugin.progressTextFor(pasteId)
-    replaceFirstOccurrence(this.activeEditor, progressText, `<!--${message}-->`)
+    replaceFirstOccurrence(editor, progressText, `<!--${message}-->`)
   }
 
   private get activeEditor(): Editor {
