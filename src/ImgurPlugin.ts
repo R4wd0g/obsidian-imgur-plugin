@@ -60,7 +60,7 @@ export default class ImgurPlugin extends Plugin {
 
   private customPasteEventCallback = async (
     e: ClipboardEvent,
-    _: Editor,
+    editor: Editor,
     markdownView: MarkdownView,
   ) => {
     if (!this.imgUploader) {
@@ -73,6 +73,8 @@ export default class ImgurPlugin extends Plugin {
 
     // Keep the File objects, not the event's FileList, before waiting for the dialog.
     const files = Array.from(clipboardFiles)
+    const note = markdownView.file
+    const selection = { from: editor.getCursor('from'), to: editor.getCursor('to') }
     e.preventDefault()
 
     if (this._settings.showRemoteUploadConfirmation) {
@@ -89,7 +91,7 @@ export default class ImgurPlugin extends Plugin {
           }
           break
         case false:
-          await this.pasteImagesLocally(markdownView, files)
+          await this.pasteImagesLocally(markdownView, editor, note, files, selection)
           return
         default:
           return
@@ -98,14 +100,19 @@ export default class ImgurPlugin extends Plugin {
 
     for (const file of files) {
       this.uploadFileAndEmbedImgurImage(file).catch(() => {
-        void this.pasteImagesLocally(markdownView, [file])
+        void this.pasteImagesLocally(markdownView, editor, note, [file], selection)
       })
     }
   }
 
   // Use public Obsidian APIs instead of the internal clipboardManager.handlePaste().
-  private async pasteImagesLocally(markdownView: MarkdownView, files: File[]): Promise<void> {
-    const note = markdownView.file
+  private async pasteImagesLocally(
+    markdownView: MarkdownView,
+    editor: Editor,
+    note: TFile | null,
+    files: File[],
+    selection: { from: EditorPosition; to: EditorPosition },
+  ): Promise<void> {
     if (!note) {
       new Notice('Imgur: open an editable Markdown note to paste an image locally.')
       return
@@ -119,19 +126,51 @@ export default class ImgurPlugin extends Plugin {
       'image/svg+xml': 'svg',
       'image/avif': 'avif',
       'image/bmp': 'bmp',
+      'image/heic': 'heic',
+      'image/heif': 'heif',
+      'image/tiff': 'tiff',
     }
 
+    let insertionFrom = selection.from
+    let insertionTo = selection.to
     for (const file of files) {
       try {
-        const extension = extensions[file.type.toLowerCase()] ?? 'png'
+        if (markdownView.file?.path !== note.path) {
+          new Notice('Imgur: the target note changed; local paste was cancelled.')
+          return
+        }
+
+        const mimeType = file.type.toLowerCase()
+        const subtype = /^image\/([a-z0-9]{2,6})$/.exec(mimeType)?.[1]
+        const extension = extensions[mimeType] ?? subtype
+        if (!extension) {
+          new Notice(`Imgur: unsupported image format (${mimeType || 'unknown'}).`)
+          continue
+        }
+
         const originalName = file.name.trim()
-        const name = /\.[a-z0-9]{2,6}$/i.test(originalName)
-          ? originalName
-          : `Pasted image ${Date.now()}.${extension}`
+        const originalExtension = /\.([a-z0-9]+)$/i.exec(originalName)?.[1]?.toLowerCase()
+        const matchingExtensions =
+          extension === 'jpg'
+            ? ['jpg', 'jpeg']
+            : extension === 'tiff'
+              ? ['tif', 'tiff']
+              : [extension]
+        const name =
+          originalExtension && matchingExtensions.includes(originalExtension)
+            ? originalName
+            : `Pasted image ${Date.now()}.${extension}`
         const path = await this.app.fileManager.getAvailablePathForAttachment(name, note.path)
         const saved = await this.app.vault.createBinary(path, await file.arrayBuffer())
+        if (markdownView.file?.path !== note.path) {
+          new Notice('Imgur: the target note changed before the link could be inserted.')
+          return
+        }
         const link = this.app.fileManager.generateMarkdownLink(saved, note.path)
-        markdownView.editor.replaceSelection(`${link.startsWith('!') ? '' : '!'}${link}\n`)
+        const embed = `${link.startsWith('!') ? '' : '!'}${link}\n`
+        editor.replaceRange(embed, insertionFrom, insertionTo)
+        insertionFrom = editor.offsetToPos(editor.posToOffset(insertionFrom) + embed.length)
+        insertionTo = insertionFrom
       } catch (error) {
         console.error('[Imgur local paste] Failed to save image:', error)
         new Notice('Imgur: failed to save image locally. Check the developer console.')
