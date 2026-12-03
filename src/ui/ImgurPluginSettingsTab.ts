@@ -1,11 +1,11 @@
 import { App, DropdownComponent, Notice, PluginSettingTab, Setting } from 'obsidian'
 
-import ImgurPlugin from '../ImgurPlugin'
-import { UploadStrategies, type UploadStrategy } from '../UploadStrategy'
 import { IMGUR_ACCESS_TOKEN_LOCALSTORAGE_KEY } from '../imgur/constants'
+import ImgurPlugin from '../ImgurPlugin'
 import ApiError from '../uploader/ApiError'
-import ImgurAuthModal from './ImgurAuthModal'
+import { UploadStrategies, type UploadStrategy } from '../UploadStrategy'
 import ImgurAuthenticationStatusItem from './ImgurAuthenticationStatus'
+import ImgurAuthModal from './ImgurAuthModal'
 import { NewAlbumModal } from './NewAlbumModal'
 
 export default class ImgurPluginSettingsTab extends PluginSettingTab {
@@ -24,7 +24,7 @@ export default class ImgurPluginSettingsTab extends PluginSettingTab {
     this.plugin = plugin
 
     this.plugin.registerObsidianProtocolHandler('imgur-oauth', (params) => {
-      if (!this.authModal?.isOpen) return
+      if (!this.authModal?.isModalOpen) return
 
       if (params['error']) {
         new Notice(`Authentication failed with error: ${params['error']}`)

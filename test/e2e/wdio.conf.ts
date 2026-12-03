@@ -1,4 +1,4 @@
-/// <reference types="wdio-electron-service" />
+/// <reference types="@wdio/electron-service" />
 import ObsidianApp from './specs/pageobjects/obsidian-app.page'
 
 const debug = process.env.DEBUG
@@ -11,7 +11,7 @@ export const config: WebdriverIO.Config = {
   capabilities: [
     {
       browserName: 'electron',
-      browserVersion: '32.2.5',
+      browserVersion: '43.8.4',
       'wdio:electronServiceOptions': {
         // custom application args
         appBinaryPath: '/Applications/Obsidian.app/Contents/MacOS/Obsidian',

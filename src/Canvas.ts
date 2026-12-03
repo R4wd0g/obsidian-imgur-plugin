@@ -3,8 +3,8 @@ import { Canvas } from 'obsidian'
 import ImgurPlugin from './ImgurPlugin'
 import ImageUploadBlockingModal from './ui/ImageUploadBlockingModal'
 import RemoteUploadConfirmationDialog from './ui/RemoteUploadConfirmationDialog'
-import { allFilesAreImages } from './utils/FileList'
 import { buildPasteEventCopy } from './utils/events'
+import { allFilesAreImages } from './utils/FileList'
 
 export function createImgurCanvasPasteHandler(
   plugin: ImgurPlugin,
@@ -63,7 +63,7 @@ function uploadImageOnCanvas(canvas: Canvas, plugin: ImgurPlugin, e: ClipboardEv
   return plugin.imgUploader
     .upload(file, plugin.settings.albumToUpload)
     .then((url) => {
-      if (!modal.isOpen) {
+      if (!modal.isModalOpen) {
         return
       }
 
