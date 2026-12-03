@@ -74,7 +74,7 @@ export default class ImgurPlugin extends Plugin {
     // Keep the File objects, not the event's FileList, before waiting for the dialog.
     const files = Array.from(clipboardFiles)
     const note = markdownView.file
-    const selection = { from: editor.getCursor('from'), to: editor.getCursor('to') }
+    const selection = { from: editor.getCursor('from'), to: editor.getCursor('to'), document: editor.getValue() }
     e.preventDefault()
 
     if (this._settings.showRemoteUploadConfirmation) {
@@ -104,15 +104,28 @@ export default class ImgurPlugin extends Plugin {
         editor,
         pasteId,
         keepPlaceholderOnFailure: true,
-      }).catch(() => {
-        void this.pasteImagesLocally(
-          markdownView,
-          editor,
-          note,
-          [file],
-          selection,
-          ImgurPlugin.progressTextFor(pasteId),
-        )
+      }).catch(async () => {
+        const placeholder = ImgurPlugin.progressTextFor(pasteId)
+        let recovered = false
+        try {
+          recovered = await this.pasteImagesLocally(
+            markdownView,
+            editor,
+            note,
+            [file],
+            selection,
+            placeholder,
+          )
+        } catch (error) {
+          console.error('[Imgur local paste] Unexpected recovery error:', error)
+        }
+        if (!recovered && note && markdownView.file?.path === note.path) {
+          replaceFirstOccurrence(
+            editor,
+            placeholder,
+            '<!-- Imgur upload and local recovery failed -->',
+          )
+        }
       })
     }
   }
@@ -123,12 +136,12 @@ export default class ImgurPlugin extends Plugin {
     editor: Editor,
     note: TFile | null,
     files: File[],
-    selection: { from: EditorPosition; to: EditorPosition },
+    selection: { from: EditorPosition; to: EditorPosition; document: string },
     failedUploadPlaceholder?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!note) {
       new Notice('Imgur: open an editable Markdown note to paste an image locally.')
-      return
+      return false
     }
 
     const extensions: Record<string, string> = {
@@ -146,18 +159,26 @@ export default class ImgurPlugin extends Plugin {
 
     let insertionFrom = selection.from
     let insertionTo = selection.to
+    let expectedDocument = selection.document
+    let savedAll = true
     for (const file of files) {
       try {
         if (markdownView.file?.path !== note.path) {
           new Notice('Imgur: the target note changed; local paste was cancelled.')
-          return
+          return false
+        }
+
+        // Cursor movements are fine, but document edits invalidate saved positions.
+        if (!failedUploadPlaceholder && editor.getValue() !== expectedDocument) {
+          new Notice('Imgur: the note changed; local paste was cancelled to protect its text.')
+          return false
         }
 
         // A failed remote upload already replaced the selection with its placeholder.
         // Never apply the original selection again, as it may now cover unrelated text.
         if (failedUploadPlaceholder && !editor.getValue().includes(failedUploadPlaceholder)) {
           new Notice('Imgur: upload placeholder was removed; local paste was cancelled.')
-          return
+          return false
         }
 
         const mimeType = file.type.toLowerCase()
@@ -165,6 +186,7 @@ export default class ImgurPlugin extends Plugin {
         const extension = extensions[mimeType] ?? subtype
         if (!extension) {
           new Notice(`Imgur: unsupported image format (${mimeType || 'unknown'}).`)
+          savedAll = false
           continue
         }
 
@@ -184,7 +206,11 @@ export default class ImgurPlugin extends Plugin {
         const saved = await this.app.vault.createBinary(path, await file.arrayBuffer())
         if (markdownView.file?.path !== note.path) {
           new Notice('Imgur: the target note changed before the link could be inserted.')
-          return
+          return false
+        }
+        if (!failedUploadPlaceholder && editor.getValue() !== expectedDocument) {
+          new Notice('Imgur: the note changed during saving; local paste was cancelled.')
+          return false
         }
         const link = this.app.fileManager.generateMarkdownLink(saved, note.path)
         const embed = `${link.startsWith('!') ? '' : '!'}${link}`
@@ -192,7 +218,7 @@ export default class ImgurPlugin extends Plugin {
           const offset = editor.getValue().indexOf(failedUploadPlaceholder)
           if (offset === -1) {
             new Notice('Imgur: upload placeholder disappeared before the link was inserted.')
-            return
+            return false
           }
           // The placeholder already has a trailing newline.
           editor.replaceRange(
@@ -205,12 +231,15 @@ export default class ImgurPlugin extends Plugin {
           editor.replaceRange(replacement, insertionFrom, insertionTo)
           insertionFrom = editor.offsetToPos(editor.posToOffset(insertionFrom) + replacement.length)
           insertionTo = insertionFrom
+          expectedDocument = editor.getValue()
         }
       } catch (error) {
+        savedAll = false
         console.error('[Imgur local paste] Failed to save image:', error)
         new Notice('Imgur: failed to save image locally. Check the developer console.')
       }
     }
+    return savedAll
   }
   private customDropEventListener = async (e: DragEvent, _: Editor, markdownView: MarkdownView) => {
     if (e instanceof DragEventCopy) return
